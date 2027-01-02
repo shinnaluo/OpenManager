@@ -1,7 +1,7 @@
 # OpenManager v3.8.51: el firewall bloquea de verdad
 
 ### 🛡️ Listas del firewall
-- **Las listas de direcciones IP ya bloquean.** Antes necesitaban un programa que Android no trae, y casi ningún teléfono bloqueaba nada. Ahora funcionan con root desde Android 9. Si tu teléfono no puede, la pantalla te lo dice.
+- **Las listas de direcciones IP ya bloquean.** Antes necesitaban un programa que Android no trae, y casi ningún teléfono bloqueaba nada. Ahora funcionan con root desde Android 10. Si tu teléfono no puede, la pantalla te lo dice.
 - **Las listas de dominios ya bloquean en Android 11 y anteriores.** Fallaban al activarlas.
 - **Gastan mucha menos CPU**: buscar un nombre con las listas puestas cuesta más o menos un tercio que antes.
 - **Puedes añadir tus propias listas** con su dirección, de dominios o de IP.

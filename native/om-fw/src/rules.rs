@@ -119,6 +119,14 @@ impl Family {
         }
     }
 
+    /// Where the new one waits to take its place.
+    pub fn spare_pinned(self) -> &'static str {
+        match self {
+            Family::V4 => "/sys/fs/bpf/om_fw_blk4_new",
+            Family::V6 => "/sys/fs/bpf/om_fw_blk6_new",
+        }
+    }
+
     /// Where ipset puts the new ones before they take the place of the old ones.
     pub fn spare_set(self) -> &'static str {
         match self {
