@@ -386,7 +386,7 @@ mod tests {
     use crate::json::parse;
     use crate::policy::Blocklist;
 
-/// Each of these tests has a network of its own, but the folder of the programs is the same.
+    /// Each of these tests has a network of its own, but the folder of the programs is the same.
     static PROGRAMS: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     fn policy(text: &str) -> Policy {
