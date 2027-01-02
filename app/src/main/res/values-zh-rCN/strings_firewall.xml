@@ -173,6 +173,7 @@
     <string name="om_bl_desc_bitwire">受感染设备会连接的地址</string>
     <string name="om_bl_desc_firehol">已知的攻击网络，误报很少</string>
     <string name="om_bl_ip_hint">IP 列表由防火墙拦截，需要开启防火墙并具有 root。域名列表会标记连接，并可通过下方选项进行拦截。</string>
+    <string name="om_bl_ip_unsupported">此手机的内核无法拦截 IP 地址列表。防火墙的其他功能和域名列表均可正常使用。</string>
     <string name="om_bl_hosts_title">在 /etc/hosts 中拦截域名</string>
     <string name="om_bl_hosts_summary">在整个手机上拦截已启用的域名列表。不会修改系统，重启手机后失效。</string>
     <string name="om_bl_hosts_root">需要 root</string>
@@ -196,7 +197,7 @@
     <string name="om_bl_add_invalid">请输入以 https:// 开头的网址</string>
     <string name="om_bl_add_repeated">该列表已存在</string>
     <string name="om_bl_remove">移除此列表？</string>
-    <string name="om_bl_desc_hagezi_tif_medium">比 TIF 更小，包含最危险的网站</string>
+    <string name="om_bl_desc_hagezi_tif_mini">比 TIF 更小，包含最危险的网站</string>
     <string name="om_dns_title">加密 DNS</string>
     <string name="om_dns_row">Android 私人 DNS</string>
     <string name="om_dns_summary">路由器和运营商看不到你查询的域名。由 Android 为所有应用处理。</string>

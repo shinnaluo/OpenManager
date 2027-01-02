@@ -48,8 +48,8 @@ object BlocklistManager {
             BlocklistCategory.MALWARE_C2, BlocklistKind.DOMAIN
         ),
         Blocklist(
-            "hagezi_tif_medium", "HaGeZi TIF Medium",
-            "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/adblock/tif.medium.txt",
+            "hagezi_tif_mini", "HaGeZi TIF Mini",
+            "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/adblock/tif.mini.txt",
             BlocklistCategory.MALWARE_C2, BlocklistKind.DOMAIN
         ),
         Blocklist(
@@ -65,7 +65,7 @@ object BlocklistManager {
     )
 
     /** The ones to begin with when a whole category is turned on: they stop a lot and take little. */
-    private val FIRST = setOf("hagezi_multi", "hagezi_tif_medium", "firehol_l1")
+    private val FIRST = setOf("hagezi_multi", "hagezi_tif_mini", "firehol_l1")
 
     @Volatile
     private var instance: BlocklistStore? = null
@@ -158,9 +158,10 @@ object BlocklistManager {
 
     // Seen from the first process, so that it is the same for all the apps. Others also put theirs
     // over that file (the modules of Magisk), and only ours is ever taken away.
+    // Without the "--", the nsenter of Android 11 and older takes the -o of mount for itself.
     private val HOSTS_START = """
         |N=
-        |nsenter -t 1 -m true 2>/dev/null && N="nsenter -t 1 -m"
+        |nsenter -t 1 -m -- true 2>/dev/null && N="nsenter -t 1 -m --"
         |ours() { ${'$'}N grep " $HOSTS " /proc/self/mountinfo | tail -n 1 | grep -q "${HOSTS_COPY.removePrefix("/data")} "; }
     """.trimMargin()
 

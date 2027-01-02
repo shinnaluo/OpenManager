@@ -173,6 +173,7 @@
     <string name="om_bl_desc_bitwire">Адреса, к которым подключаются заражённые устройства</string>
     <string name="om_bl_desc_firehol">Сети, известные атаками, почти без ложных срабатываний</string>
     <string name="om_bl_ip_hint">Списки IP блокирует брандмауэр, если он включён и есть root. Списки доменов отмечают соединения, а блокируют их с помощью параметра ниже.</string>
+    <string name="om_bl_ip_unsupported">Ядро этого телефона не может блокировать списки IP-адресов. Остальные функции брандмауэра и списки доменов работают.</string>
     <string name="om_bl_hosts_title">Блокировать домены в /etc/hosts</string>
     <string name="om_bl_hosts_summary">Блокирует включённые списки доменов на всём телефоне. Система не изменяется, действует до перезагрузки.</string>
     <string name="om_bl_hosts_root">Нужен root</string>
@@ -196,7 +197,7 @@
     <string name="om_bl_add_invalid">Введите адрес, который начинается с https://</string>
     <string name="om_bl_add_repeated">Такой список уже есть</string>
     <string name="om_bl_remove">Убрать этот список?</string>
-    <string name="om_bl_desc_hagezi_tif_medium">Меньше TIF, с самыми опасными сайтами</string>
+    <string name="om_bl_desc_hagezi_tif_mini">Меньше TIF, с самыми опасными сайтами</string>
     <string name="om_dns_title">Шифрованный DNS</string>
     <string name="om_dns_row">Персональный DNS Android</string>
     <string name="om_dns_summary">Роутер и провайдер не видят, какие имена вы ищете. Это делает сам Android для всех приложений.</string>

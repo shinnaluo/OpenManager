@@ -173,6 +173,7 @@
     <string name="om_bl_desc_bitwire">Các địa chỉ mà thiết bị nhiễm mã độc kết nối tới</string>
     <string name="om_bl_desc_firehol">Các mạng nổi tiếng về tấn công, ít báo động nhầm</string>
     <string name="om_bl_ip_hint">Danh sách IP do tường lửa chặn, khi đang bật và có root. Danh sách tên miền đánh dấu các kết nối, và chặn chúng bằng tùy chọn bên dưới.</string>
+    <string name="om_bl_ip_unsupported">Nhân của điện thoại này không thể chặn danh sách địa chỉ IP. Các phần khác của tường lửa và danh sách tên miền vẫn hoạt động.</string>
     <string name="om_bl_hosts_title">Chặn tên miền trong /etc/hosts</string>
     <string name="om_bl_hosts_summary">Chặn các danh sách tên miền đang bật trên toàn bộ điện thoại. Không sửa đổi hệ thống và có hiệu lực đến khi khởi động lại.</string>
     <string name="om_bl_hosts_root">Cần root</string>
@@ -196,7 +197,7 @@
     <string name="om_bl_add_invalid">Hãy nhập địa chỉ bắt đầu bằng https://</string>
     <string name="om_bl_add_repeated">Danh sách đó đã có</string>
     <string name="om_bl_remove">Gỡ danh sách này?</string>
-    <string name="om_bl_desc_hagezi_tif_medium">Nhỏ hơn TIF, gồm các trang web nguy hiểm nhất</string>
+    <string name="om_bl_desc_hagezi_tif_mini">Nhỏ hơn TIF, gồm các trang web nguy hiểm nhất</string>
     <string name="om_dns_title">DNS mã hóa</string>
     <string name="om_dns_row">DNS riêng của Android</string>
     <string name="om_dns_summary">Bộ định tuyến và nhà mạng không thấy bạn tra cứu tên nào. Android làm việc này cho mọi ứng dụng.</string>

@@ -121,7 +121,7 @@ class BlocklistManagerTest {
         assertTrue(lists.all { it.url.startsWith("https://") })
         assertEquals(listOf("bitwire_outbound", "firehol_l1"), lists.filter { it.kind == BlocklistKind.IP }.map { it.id })
         assertEquals(
-            listOf("hagezi_tif", "hagezi_tif_medium", "bitwire_outbound", "firehol_l1"),
+            listOf("hagezi_tif", "hagezi_tif_mini", "bitwire_outbound", "firehol_l1"),
             lists.filter { it.category == BlocklistCategory.MALWARE_C2 }.map { it.id }
         )
     }
@@ -212,7 +212,7 @@ class BlocklistManagerTest {
         store.add("hagezi_tif", "||b.example.com^\n||evil.net^\n")
         val file = folder.newFile("hosts")
         assertEquals(HostsSummary(3, false), store.writeHosts(file))
-        assertEquals("# OpenManager\n0.0.0.0 a.example.com\n0.0.0.0 b.example.com\n0.0.0.0 evil.net\n", file.readText())
+        assertEquals("# OpenManager\n0.0.0.0 a.example.com b.example.com evil.net\n", file.readText())
     }
 
     @Test
@@ -234,7 +234,7 @@ class BlocklistManagerTest {
     @Test
     fun aCategoryComesBackWithWhatItHad() {
         val store = store()
-        val first = setOf("hagezi_multi", "hagezi_tif_medium", "firehol_l1")
+        val first = setOf("hagezi_multi", "hagezi_tif_mini", "firehol_l1")
         assertEquals(listOf("hagezi_multi"), store.setCategoryEnabled(BlocklistCategory.ADS_TRACKERS, true, first).map { it.id })
         store.add("oisd_big", "||ads.example.com^")
         store.setEnabled("hagezi_multi", false)

@@ -227,6 +227,11 @@ object FirewallEngine {
         return Status(Backend.ROOT, isActive, answer?.optBoolean("kmod_present") == true, answer?.optBoolean("log") == true)
     }
 
+    /** Whether there are addresses of the lists to block, and the kernel of this phone cannot do it. */
+    fun isMissingLists(context: Context): Boolean =
+        state(context).enabled && BlocklistManager.activeCidrsFile(context) != null && hasRoot() &&
+            engine(context, "status")?.optBoolean("blocklist") != true
+
     // region Events
 
     private val eventsLock = Any()

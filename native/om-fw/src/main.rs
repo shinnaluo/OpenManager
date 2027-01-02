@@ -15,7 +15,8 @@
 //! write down what happens; "log" tells whether there are any of these.
 //!
 //! The policy may name a file with addresses that nobody may reach ("blocked_cidrs_file"). They go
-//! in a set of nft or of ipset; without ipset they are not blocked, and "warnings" tells.
+//! in a set of nft or of ipset, or without ipset in a program of eBPF (src/bpf.rs); "blocklist"
+//! tells which one, and if the kernel has nothing they are not blocked, and "warnings" says why.
 //!
 //! It only uses what Linux promises to keep: netfilter through the tools of the system, and
 //! NETLINK_SOCK_DIAG. It writes no kernel memory and loads no module; of /dev/om_mem it only tells
@@ -26,6 +27,7 @@
 
 extern crate alloc;
 
+mod bpf;
 mod events;
 mod exec;
 mod firewall;
@@ -44,7 +46,7 @@ use alloc::vec::Vec;
 use firewall::Backend;
 use json::Value;
 use policy::{has, Policy, Uids, FIRST_APP};
-use rules::{Current, Family, Logs};
+use rules::{Current, Family, Logs, Lookup};
 
 const KMOD_DEVICE: &str = "/dev/om_mem";
 const MAX_INPUT: usize = 1024 * 1024;
@@ -143,6 +145,7 @@ fn cmd_status() -> Answer {
         ("mode", Value::text(now.mode.name())),
         ("rules", Value::count(now.rules)),
         ("log", Value::Bool(now.logs)),
+        ("blocklist", Value::Bool(now.blocklist)),
         ("kmod_present", kmod_present()),
     ])
 }
@@ -157,6 +160,7 @@ fn cmd_apply(backend: Backend) -> Answer {
         ("rules", Value::count(applied.rules)),
         ("log", Value::Bool(applied.logs)),
         ("ipv6", Value::Bool(applied.ipv6)),
+        ("blocklist", Value::text(applied.blocklist_engine())),
         ("warnings", Value::texts(&applied.warnings)),
     ])
 }
@@ -167,7 +171,7 @@ fn cmd_plan(backend: Backend) -> Answer {
 
 /// The scripts for a phone where nothing of ours is yet, and that can do all that they ask for.
 fn plan(policy: &Policy, backend: Backend) -> Answer {
-    let script = |family| rules::apply_script(policy, family, &Current::default(), Logs::wanted(policy), true);
+    let script = |family| rules::apply_script(policy, family, &Current::default(), Logs::wanted(policy), Some(Lookup::Ipset));
     let ((v4, v4_rules), (v6, v6_rules)) = (script(Family::V4), script(Family::V6));
     let (nft, nft_rules) = rules::nft_script(policy, Logs::wanted_in_nft(policy), true);
     let rules = if backend == Backend::Nft { nft_rules } else { v4_rules + v6_rules };

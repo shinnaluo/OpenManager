@@ -173,6 +173,7 @@
     <string name="om_bl_desc_bitwire">Alamat yang dihubungi perangkat terinfeksi</string>
     <string name="om_bl_desc_firehol">Jaringan yang dikenal menyerang, dengan sedikit alarm palsu</string>
     <string name="om_bl_ip_hint">Daftar IP diblokir oleh firewall, saat aktif dan memiliki root. Daftar domain menandai koneksi, dan memblokirnya dengan opsi di bawah.</string>
+    <string name="om_bl_ip_unsupported">Kernel ponsel ini tidak dapat memblokir daftar alamat IP. Fitur firewall lainnya dan daftar domain tetap berfungsi.</string>
     <string name="om_bl_hosts_title">Blokir domain di /etc/hosts</string>
     <string name="om_bl_hosts_summary">Memblokir daftar domain yang aktif di seluruh ponsel. Sistem tidak diubah, dan berlaku sampai ponsel dimulai ulang.</string>
     <string name="om_bl_hosts_root">Perlu root</string>
@@ -196,7 +197,7 @@
     <string name="om_bl_add_invalid">Tulis alamat yang diawali https://</string>
     <string name="om_bl_add_repeated">Daftar itu sudah ada</string>
     <string name="om_bl_remove">Hapus daftar ini?</string>
-    <string name="om_bl_desc_hagezi_tif_medium">Lebih kecil dari TIF, berisi situs paling berbahaya</string>
+    <string name="om_bl_desc_hagezi_tif_mini">Lebih kecil dari TIF, berisi situs paling berbahaya</string>
     <string name="om_dns_title">DNS terenkripsi</string>
     <string name="om_dns_row">DNS pribadi Android</string>
     <string name="om_dns_summary">Router dan penyedia internet tidak melihat nama yang Anda cari. Android melakukannya untuk semua aplikasi.</string>

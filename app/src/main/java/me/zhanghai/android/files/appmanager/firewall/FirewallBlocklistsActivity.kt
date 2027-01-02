@@ -98,7 +98,10 @@ class FirewallBlocklistsActivity : AppActivity() {
     private lateinit var binding: ActivityFirewallBlocklistsBinding
     private lateinit var palette: OpenManagerPalette
     private val downloads: BlocklistDownloads by viewModels()
-    private val changer = FirewallChanger(this) { showPrivacy() }
+    private val changer = FirewallChanger(this) {
+        showPrivacy()
+        checkAddresses()
+    }
 
     private val rows = HashMap<String, ItemBlocklistBinding>()
     private var statuses = emptyList<BlocklistStatus>()
@@ -427,6 +430,16 @@ class FirewallBlocklistsActivity : AppActivity() {
         isHostsOn = isOn
         isHostsBusy = false
         showHosts()
+        checkAddresses()
+    }
+
+    /** The lists of addresses must not seem to work where the kernel has nothing to look them up with. */
+    private fun checkAddresses() {
+        if (changer.isApplying) return
+        lifecycleScope.launch {
+            val isMissing = withContext(Dispatchers.IO) { FirewallEngine.isMissingLists(applicationContext) }
+            binding.tvIpHint.setText(if (isMissing) R.string.om_bl_ip_unsupported else R.string.om_bl_ip_hint)
+        }
     }
 
     private fun showHosts() {
@@ -624,7 +637,7 @@ class FirewallBlocklistsActivity : AppActivity() {
             "stevenblack" to R.string.om_bl_desc_stevenblack,
             "oisd_big" to R.string.om_bl_desc_oisd_big,
             "hagezi_tif" to R.string.om_bl_desc_hagezi_tif,
-            "hagezi_tif_medium" to R.string.om_bl_desc_hagezi_tif_medium,
+            "hagezi_tif_mini" to R.string.om_bl_desc_hagezi_tif_mini,
             "bitwire_outbound" to R.string.om_bl_desc_bitwire,
             "firehol_l1" to R.string.om_bl_desc_firehol
         )

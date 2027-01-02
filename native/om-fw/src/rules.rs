@@ -111,6 +111,14 @@ impl Family {
         }
     }
 
+    /// Where the program of eBPF that knows the blocked addresses is, without ipset.
+    pub fn pinned(self) -> &'static str {
+        match self {
+            Family::V4 => "/sys/fs/bpf/om_fw_blk4",
+            Family::V6 => "/sys/fs/bpf/om_fw_blk6",
+        }
+    }
+
     /// Where ipset puts the new ones before they take the place of the old ones.
     pub fn spare_set(self) -> &'static str {
         match self {
@@ -139,6 +147,22 @@ impl Family {
     }
 }
 
+/// What the rules of iptables ask whether an address is blocked.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Lookup {
+    Ipset,
+    Bpf,
+}
+
+impl Lookup {
+    fn matches(self, family: Family) -> String {
+        match self {
+            Lookup::Ipset => format!("-m set --match-set {} dst", family.set()),
+            Lookup::Bpf => format!("-m bpf --object-pinned {}", family.pinned()),
+        }
+    }
+}
+
 /// The blocked addresses of one family.
 pub fn nets(policy: &Policy, family: Family) -> &[Net] {
     match family {
@@ -148,13 +172,13 @@ pub fn nets(policy: &Policy, family: Family) -> &[Net] {
 }
 
 /// The rules of the chain, in order. Loopback goes first, before any UID is looked at, and then the
-/// blocked addresses if there is a set with them: they are so for everybody, the system too, except
+/// blocked addresses if there is something with them to ask: they are so for everybody, the system too, except
 /// this app.
-fn verdict_rules(policy: &Policy, family: Family, blocklist: bool) -> Vec<String> {
+fn verdict_rules(policy: &Policy, family: Family, blocklist: Option<Lookup>) -> Vec<String> {
     let mut rules = vec![LOOPBACK.to_string()];
-    if blocklist && !nets(policy, family).is_empty() {
+    if let Some(lookup) = blocklist.filter(|_| !nets(policy, family).is_empty()) {
         rules.extend(policy.self_uid.map(|id| format!("-m owner --uid-owner {id} -j RETURN")));
-        rules.push(format!("-m set --match-set {} dst -j {}", family.set(), family.reject()));
+        rules.push(format!("{} -j {}", lookup.matches(family), family.reject()));
     }
     let verdict = match policy.mode {
         Mode::Denylist => family.reject(),
@@ -185,7 +209,7 @@ fn verdict_rules(policy: &Policy, family: Family, blocklist: bool) -> Vec<String
 /// The same rules, and with `logs` one more before each refusal that writes it down, and before each
 /// place where a packet leaves the chain. Those only tell: what is blocked is the same with and
 /// without them. No packet is written down twice, nor as let out if we block it.
-fn chain_rules(policy: &Policy, family: Family, logs: Logs, blocklist: bool) -> Vec<String> {
+fn chain_rules(policy: &Policy, family: Family, logs: Logs, blocklist: Option<Lookup>) -> Vec<String> {
     let mut rules = Vec::new();
     let let_out = |matches: &str| {
         let line = |new: &&str| format!("{new} {matches}{CON_LOG_LIMIT} -j LOG --log-prefix \"{CON_LOG_PREFIX}\" --log-uid");
@@ -217,6 +241,8 @@ pub struct Current {
     pub allowlist: bool,
     /// Something is written in the log of the kernel.
     pub logs: bool,
+    /// Some rule asks about the blocked addresses.
+    pub blocklist: bool,
     /// The rules of other chains that jump to ours, as iptables-save writes them.
     jumps: Vec<String>,
     /// Ours is the first thing in OUTPUT.
@@ -242,6 +268,7 @@ impl Current {
             } else if words[0] == chain {
                 now.rules += 1;
                 now.allowlist |= is_allowlist_end(&words);
+                now.blocklist |= words.iter().any(|w| *w == family.set() || w.trim_matches('"') == family.pinned());
             } else if words.windows(2).any(|w| matches!(w[0], "-j" | "-g") && w[1] == chain) {
                 now.jumps.push(line.to_string());
                 now.first |= !output_seen && line == family.jump();
@@ -278,7 +305,7 @@ fn is_allowlist_end(words: &[&str]) -> bool {
 /// so there is no moment without rules or with half of them. With `blocklist`, the sets of
 /// `ipset_script` must be there before. Returns the script and its rules, without counting the ones
 /// that `logs` adds.
-pub fn apply_script(policy: &Policy, family: Family, now: &Current, logs: Logs, blocklist: bool) -> (String, usize) {
+pub fn apply_script(policy: &Policy, family: Family, now: &Current, logs: Logs, blocklist: Option<Lookup>) -> (String, usize) {
     let chain = family.chain();
     let rules = chain_rules(policy, family, logs, blocklist);
     // ":CHAIN" creates it, or empties it if it exists.
@@ -321,6 +348,10 @@ pub fn ipset_script(policy: &Policy, family: Family) -> String {
     }
     let _ = write!(script, "swap {spare} {set}\ndestroy {spare}\n");
     script
+}
+
+pub fn nft_has_blocklist(rules: &str) -> bool {
+    [Family::V4, Family::V6].iter().any(|family| rules.contains(family.set()))
 }
 
 /// Works whether the table exists or not.
@@ -439,7 +470,7 @@ mod tests {
     }
 
     fn script(text: &str, family: Family) -> String {
-        apply_script(&policy(text), family, &Current::default(), Logs::Off, false).0
+        apply_script(&policy(text), family, &Current::default(), Logs::Off, None).0
     }
 
     /// The same with addresses in its file.
@@ -452,7 +483,7 @@ mod tests {
     #[test]
     fn what_is_refused_is_written_down_just_before() {
         let text = r#"{"mode":"denylist","wifi_blocked":[10147,10150],"mobile_blocked":[10147]}"#;
-        let (script, rules) = apply_script(&policy(text), Family::V6, &Current::default(), Logs::Blocked, false);
+        let (script, rules) = apply_script(&policy(text), Family::V6, &Current::default(), Logs::Blocked, None);
         let log = "-m limit --limit 15/sec --limit-burst 30 -j LOG --log-prefix \"OMFW_BLK \" --log-uid";
         assert_eq!(
             script,
@@ -483,10 +514,10 @@ mod tests {
         ] {
             for family in [Family::V4, Family::V6] {
                 let p = policy_with(text, "203.0.113.0/24\n2001:db8::/32");
-                let (without, same) = apply_script(&p, family, &Current::default(), Logs::Off, true);
+                let (without, same) = apply_script(&p, family, &Current::default(), Logs::Off, Some(Lookup::Ipset));
                 assert!(!without.contains("LOG") && !without.contains("limit"));
                 for logs in [Logs::Blocked, Logs::ConnectionsBySyn, Logs::ConnectionsByState] {
-                    let (with, count) = apply_script(&p, family, &Current::default(), logs, true);
+                    let (with, count) = apply_script(&p, family, &Current::default(), logs, Some(Lookup::Ipset));
                     assert_eq!(count, same);
                     assert_eq!(with.matches(LOG_PREFIX).count(), without.matches("-j REJECT").count());
                     let rest: String = with.lines().filter(|l| !is_log(l)).map(|l| format!("{l}\n")).collect();
@@ -502,7 +533,7 @@ mod tests {
     fn a_denylist_writes_down_what_reaches_its_end() {
         let p = policy(r#"{"mode":"denylist","log_connections":true,"wifi_blocked":[10147],"mobile_blocked":[10147]}"#);
         assert_eq!(Logs::wanted(&p), Logs::ConnectionsByState);
-        let rules = chain_rules(&p, Family::V4, Logs::ConnectionsByState, false);
+        let rules = chain_rules(&p, Family::V4, Logs::ConnectionsByState, None);
         assert_eq!(
             rules,
             [
@@ -513,7 +544,7 @@ mod tests {
                 format!("-m conntrack --ctstate NEW {CON}"),
             ]
         );
-        let rules = chain_rules(&p, Family::V4, Logs::ConnectionsBySyn, false);
+        let rules = chain_rules(&p, Family::V4, Logs::ConnectionsBySyn, None);
         assert_eq!(rules[3..], [format!("-p tcp --syn {CON}"), format!("-p udp {CON}")]);
         assert_eq!(Logs::wanted(&policy(r#"{"mode":"denylist"}"#)), Logs::Blocked);
     }
@@ -521,7 +552,7 @@ mod tests {
     #[test]
     fn an_allowlist_writes_down_what_it_lets_out() {
         let p = policy(r#"{"mode":"allowlist","log_connections":true,"wifi_allowed":[10180]}"#);
-        let rules = chain_rules(&p, Family::V6, Logs::ConnectionsByState, false);
+        let rules = chain_rules(&p, Family::V6, Logs::ConnectionsByState, None);
         let new = "-m conntrack --ctstate NEW";
         assert_eq!(rules[0], "-o lo -j RETURN");
         assert_eq!(rules[1], format!("{new} -m owner --uid-owner 0-9999 {CON}"));
@@ -555,7 +586,7 @@ mod tests {
             r#"{"mode":"allowlist","self_uid":10123,"wifi_allowed":[10180],"mobile_allowed":[10180]}"#,
             "203.0.113.0/24",
         );
-        let rules = chain_rules(&p, Family::V4, Logs::Blocked, true);
+        let rules = chain_rules(&p, Family::V4, Logs::Blocked, Some(Lookup::Ipset));
         assert_eq!(
             rules[..5],
             [
@@ -567,11 +598,11 @@ mod tests {
             ]
         );
         // Without addresses of that family there is no set to look at, nor without ipset.
-        assert!(!chain_rules(&p, Family::V6, Logs::Blocked, true).iter().any(|rule| rule.contains("set")));
-        assert!(!chain_rules(&p, Family::V4, Logs::Blocked, false).iter().any(|rule| rule.contains("set")));
+        assert!(!chain_rules(&p, Family::V6, Logs::Blocked, Some(Lookup::Ipset)).iter().any(|rule| rule.contains("set")));
+        assert!(!chain_rules(&p, Family::V4, Logs::Blocked, None).iter().any(|rule| rule.contains("set")));
         let v6 = policy_with(r#"{"mode":"denylist"}"#, "2001:db8::/32");
         assert_eq!(
-            chain_rules(&v6, Family::V6, Logs::Off, true),
+            chain_rules(&v6, Family::V6, Logs::Off, Some(Lookup::Ipset)),
             ["-o lo -j RETURN", "-m set --match-set om_fw_blk6 dst -j REJECT --reject-with icmp6-port-unreachable"]
         );
     }
@@ -720,7 +751,7 @@ mod tests {
     #[test]
     fn only_the_browser_is_four_rules() {
         let text = r#"{"mode":"allowlist","allow_essential":true,"wifi_allowed":[10180],"mobile_allowed":[10180]}"#;
-        let (script, rules) = apply_script(&policy(text), Family::V4, &Current::default(), Logs::Off, false);
+        let (script, rules) = apply_script(&policy(text), Family::V4, &Current::default(), Logs::Off, None);
         assert_eq!(rules, 4);
         assert_eq!(
             script,
@@ -773,7 +804,7 @@ mod tests {
                 let p = policy(&format!("{{\"mode\":\"{mode}\",\"allow_essential\":{essential},{lists}}}"));
                 let some = [Logs::Off, Logs::Blocked, Logs::ConnectionsByState];
                 for (family, logs) in some.into_iter().flat_map(|logs| [(Family::V4, logs), (Family::V6, logs)]) {
-                    let rules = chain_rules(&p, family, logs, false);
+                    let rules = chain_rules(&p, family, logs, None);
                     for uid in [0, 1000, 1029, 1051, 1052, 9999, 10000, 10123, 10147, 10150, 10160, 99999, 1010147, LAST_UID] {
                         for iface in ["lo", "wlan0", "wlan1", "rmnet_data0", "ccmni0", "wwan0", "pdp0", "tun0", "eth0"] {
                             let passes = passes(&rules, iface, uid);
@@ -784,7 +815,7 @@ mod tests {
                         }
                     }
                 }
-                let rules = chain_rules(&p, Family::V4, Logs::Blocked, false);
+                let rules = chain_rules(&p, Family::V4, Logs::Blocked, None);
                 for uid in [0, 10147, 10150, 10160, 10170] {
                     for iface in ["v4-wlan0", "v4-rmnet_data0"] {
                         assert_eq!(passes(&rules, iface, uid), !p.blocks(uid, Some(iface)), "{mode} {uid} {iface}");
@@ -799,7 +830,7 @@ mod tests {
         let p = policy_with(r#"{"mode":"denylist","wifi_blocked":[10147],"mobile_blocked":[10148]}"#, HOSTILE);
         for family in [Family::V4, Family::V6] {
             let chain = family.chain();
-            for line in apply_script(&p, family, &Current::default(), Logs::ConnectionsByState, true).0.lines() {
+            for line in apply_script(&p, family, &Current::default(), Logs::ConnectionsByState, Some(Lookup::Ipset)).0.lines() {
                 assert!(
                     line == "*filter"
                         || line == "COMMIT"
@@ -839,7 +870,7 @@ mod tests {
     #[test]
     fn a_jump_in_its_place_is_not_touched() {
         let p = policy(r#"{"mode":"denylist"}"#);
-        let (script, _) = apply_script(&p, Family::V4, &Current::read(SAVED, Family::V4), Logs::Blocked, false);
+        let (script, _) = apply_script(&p, Family::V4, &Current::read(SAVED, Family::V4), Logs::Blocked, None);
         assert!(!script.contains("OUTPUT"), "{script}");
     }
 
@@ -847,10 +878,10 @@ mod tests {
     fn a_jump_out_of_place_or_repeated_ends_up_once_and_first() {
         let p = policy(r#"{"mode":"denylist"}"#);
         let save = ":OM_FW_OUT - [0:0]\n-A OUTPUT -j oem_out\n-A OUTPUT -j OM_FW_OUT\n-A OUTPUT -j OM_FW_OUT\n";
-        let (script, _) = apply_script(&p, Family::V4, &Current::read(save, Family::V4), Logs::Blocked, false);
+        let (script, _) = apply_script(&p, Family::V4, &Current::read(save, Family::V4), Logs::Blocked, None);
         assert!(script.ends_with("-D OUTPUT -j OM_FW_OUT\n-D OUTPUT -j OM_FW_OUT\n-I OUTPUT 1 -j OM_FW_OUT\nCOMMIT\n"));
         let twice = ":OM_FW_OUT - [0:0]\n-A OUTPUT -j OM_FW_OUT\n-A OUTPUT -j OM_FW_OUT\n";
-        let (script, _) = apply_script(&p, Family::V4, &Current::read(twice, Family::V4), Logs::Blocked, false);
+        let (script, _) = apply_script(&p, Family::V4, &Current::read(twice, Family::V4), Logs::Blocked, None);
         assert_eq!(script.matches("-D OUTPUT").count(), 2);
     }
 

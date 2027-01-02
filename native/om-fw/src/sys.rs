@@ -334,6 +334,170 @@ pub fn start(args: &[&str], environment: &[&str], ends: [&Fd; 3]) -> Result<Chil
 }
 
 /// A netlink socket, which waits for an answer that long at most.
+/// What bpf(2) is told. Each command reads its own fields, from the same place.
+#[repr(C)]
+union BpfAttr {
+    map: BpfMap,
+    element: BpfElement,
+    program: BpfProgram,
+    object: BpfObject,
+    run: BpfRun,
+    all: [u64; 16],
+}
+
+#[derive(Clone, Copy)]
+#[repr(C)]
+struct BpfMap {
+    kind: u32,
+    key_size: u32,
+    value_size: u32,
+    max_entries: u32,
+}
+
+#[derive(Clone, Copy)]
+#[repr(C, align(8))]
+struct BpfElement {
+    map: u32,
+    _space: u32,
+    key: u64,
+    value: u64,
+    flags: u64,
+}
+
+#[derive(Clone, Copy)]
+#[repr(C, align(8))]
+struct BpfProgram {
+    kind: u32,
+    count: u32,
+    code: u64,
+    license: u64,
+    log_level: u32,
+    log_size: u32,
+    log: u64,
+}
+
+#[derive(Clone, Copy)]
+#[repr(C, align(8))]
+struct BpfObject {
+    path: u64,
+    file: u32,
+    flags: u32,
+}
+
+#[derive(Clone, Copy)]
+#[repr(C, align(8))]
+struct BpfRun {
+    program: u32,
+    answer: u32,
+    size_in: u32,
+    size_out: u32,
+    data_in: u64,
+}
+
+/// `fill` puts the fields of the command; the rest is zero, as the kernel asks.
+fn bpf(command: c_int, fill: impl FnOnce(&mut BpfAttr)) -> Result<(usize, BpfAttr)> {
+    let mut attr = BpfAttr { all: [0; 16] };
+    fill(&mut attr);
+    // SAFETY: the pointer and the size are those of `attr`. The addresses in it are of things that
+    // the callers below keep until it returns, as long as they say.
+    let n = check(|| unsafe { libc::syscall(libc::SYS_bpf, command, &mut attr as *mut BpfAttr, size_of::<BpfAttr>()) } as isize)?;
+    Ok((n, attr))
+}
+
+/// Since Linux 5.11 it is not needed: before, 64 KB was all that a program could ask for.
+pub fn allow_much_memory() {
+    let all = libc::rlimit { rlim_cur: libc::RLIM_INFINITY, rlim_max: libc::RLIM_INFINITY };
+    // SAFETY: the pointer is to `all`, alive during the call.
+    unsafe { libc::setrlimit(libc::RLIMIT_MEMLOCK, &all) };
+}
+
+pub fn bpf_array(count: u32, value_size: u32) -> Result<Fd> {
+    const ARRAY: u32 = 2;
+    let map = BpfMap { kind: ARRAY, key_size: 4, value_size, max_entries: count };
+    bpf(0, |a| a.map = map).map(|(fd, _)| Fd(fd as c_int))
+}
+
+/// The values of the map are of 16 bytes.
+pub fn bpf_put(map: &Fd, key: u32, value: &[u64; 2]) -> Result<()> {
+    let (key, value) = (&key as *const u32 as usize as u64, value.as_ptr() as usize as u64);
+    bpf(2, |a| a.element = BpfElement { map: map.0 as u32, _space: 0, key, value, flags: 0 }).map(|_| ())
+}
+
+/// One of BPF_PROG_TYPE_SOCKET_FILTER, which is what xt_bpf takes.
+pub fn bpf_program(code: &[u64]) -> Result<Fd> {
+    const SOCKET_FILTER: u32 = 1;
+    let program = BpfProgram {
+        kind: SOCKET_FILTER,
+        count: code.len() as u32,
+        code: code.as_ptr() as usize as u64,
+        license: c"GPL".as_ptr() as usize as u64,
+        log_level: 0,
+        log_size: 0,
+        log: 0,
+    };
+    bpf(5, |a| a.program = program).map(|(fd, _)| Fd(fd as c_int))
+}
+
+fn bpf_object(command: c_int, path: &str, file: u32) -> Result<usize> {
+    let path = c_path(path)?;
+    let object = BpfObject { path: path.as_ptr() as usize as u64, file, flags: 0 };
+    bpf(command, |a| a.object = object).map(|(n, _)| n)
+}
+
+pub fn bpf_pin(program: &Fd, path: &str) -> Result<()> {
+    bpf_object(6, path, program.0 as u32).map(|_| ())
+}
+
+pub fn bpf_open(path: &str) -> Result<Fd> {
+    bpf_object(7, path, 0).map(|fd| Fd(fd as c_int))
+}
+
+/// What the program answers to a packet.
+#[cfg(test)]
+pub fn bpf_run(program: &Fd, packet: &[u8]) -> Result<u32> {
+    let run = BpfRun {
+        program: program.0 as u32,
+        answer: 0,
+        size_in: packet.len() as u32,
+        size_out: 0,
+        data_in: packet.as_ptr() as usize as u64,
+    };
+    let (_, attr) = bpf(10, |a| a.run = run)?;
+    // SAFETY: all of it is numbers, and any of them is right.
+    Ok(unsafe { attr.run.answer })
+}
+
+pub fn remove_file(path: &str) {
+    if let Ok(path) = c_path(path) {
+        // SAFETY: a text that ends in zero, alive during the call.
+        unsafe { libc::unlink(path.as_ptr()) };
+    }
+}
+
+/// Goes on as another process for SELinux. There is no way back: see [in_child].
+pub fn become_context(name: &str) -> Result<()> {
+    let file = open("/proc/self/attr/current", libc::O_WRONLY)?;
+    write_number(file.0, name.as_bytes()).map(|_| ())
+}
+
+/// Does something in a copy of this process, that ends with it.
+pub fn in_child(work: impl FnOnce() -> Result<()>) -> Result<()> {
+    // SAFETY: there is no other thread, so the child can go on as if it were the same.
+    match unsafe { libc::fork() } {
+        -1 => Err(Errno::last()),
+        0 => {
+            let code = work().map_or_else(|e| e.0.clamp(1, 255), |_| 0);
+            // SAFETY: it only ends the child, without what the program does when it ends.
+            unsafe { libc::_exit(code) }
+        }
+        pid => match Child(pid).wait() {
+            0 => Ok(()),
+            status if libc::WIFEXITED(status) => Err(Errno(libc::WEXITSTATUS(status))),
+            _ => Err(Errno(libc::ECHILD)),
+        },
+    }
+}
+
 pub fn netlink(protocol: c_int, seconds: u8) -> Result<Fd> {
     // SAFETY: only numbers go in.
     let fd = check(|| unsafe { libc::socket(libc::AF_NETLINK, libc::SOCK_RAW | libc::SOCK_CLOEXEC, protocol) } as isize)?;

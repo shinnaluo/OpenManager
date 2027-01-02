@@ -173,6 +173,7 @@
     <string name="om_bl_desc_bitwire">Endereços aos quais os dispositivos infectados se conectam</string>
     <string name="om_bl_desc_firehol">Redes conhecidas por ataques, com poucos alarmes falsos</string>
     <string name="om_bl_ip_hint">As listas de IP são bloqueadas pelo firewall, quando está ligado e com root. As de domínios marcam as conexões, e as bloqueiam com a opção abaixo.</string>
+    <string name="om_bl_ip_unsupported">O kernel deste telefone não consegue bloquear listas de endereços IP. O resto do firewall funciona, e as listas de domínios também.</string>
     <string name="om_bl_hosts_title">Bloquear domínios em /etc/hosts</string>
     <string name="om_bl_hosts_summary">Bloqueia as listas de domínios ativadas em todo o telefone. O sistema não é modificado, e dura até o telefone reiniciar.</string>
     <string name="om_bl_hosts_root">Precisa de root</string>
@@ -196,7 +197,7 @@
     <string name="om_bl_add_invalid">Escreva um endereço que comece com https://</string>
     <string name="om_bl_add_repeated">Essa lista já existe</string>
     <string name="om_bl_remove">Remover esta lista?</string>
-    <string name="om_bl_desc_hagezi_tif_medium">Menor que a TIF, com os sites mais perigosos</string>
+    <string name="om_bl_desc_hagezi_tif_mini">Menor que a TIF, com os sites mais perigosos</string>
     <string name="om_dns_title">DNS criptografado</string>
     <string name="om_dns_row">DNS particular do Android</string>
     <string name="om_dns_summary">O roteador e a operadora não veem quais nomes você procura. O Android faz isso para todos os apps.</string>

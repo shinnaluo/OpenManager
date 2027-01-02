@@ -399,7 +399,7 @@ class BlocklistStore(private val folder: File, private val ours: List<Blocklist>
         var entries = 0
         var isTruncated = false
         output.bufferedWriter().use { writer ->
-            writer.write("# OpenManager\n")
+            writer.write("# OpenManager")
             for ((i, list) in lists.withIndex()) {
                 list.first.useLines { lines ->
                     for (domain in lines) {
@@ -409,11 +409,13 @@ class BlocklistStore(private val folder: File, private val ours: List<Blocklist>
                             isTruncated = true
                             break
                         }
-                        writer.write("0.0.0.0 $domain\n")
+                        writer.write(if (entries % HOSTS_IN_LINE == 0) "\n0.0.0.0 " else " ")
+                        writer.write(domain)
                         entries++
                     }
                 }
             }
+            writer.write("\n")
         }
         return HostsSummary(entries, isTruncated)
     }
@@ -427,7 +429,13 @@ class BlocklistStore(private val folder: File, private val ours: List<Blocklist>
         const val MAX_ENTRIES = 2_000_000
 
         /** Android reads the whole file each time that an app looks for a name. */
-        const val MAX_HOSTS = 300_000
+        const val MAX_HOSTS = 350_000
+
+        /**
+         * Android reads the whole file each time that a name is looked for, and with many names in
+         * each line it takes a third of the time. 36 is what the oldest of its functions look at.
+         */
+        const val HOSTS_IN_LINE = 32
         private const val TEMPORARY = ".tmp"
 
         /** Where the files of hosts send what they block. */

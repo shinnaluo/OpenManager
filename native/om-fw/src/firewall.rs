@@ -2,9 +2,10 @@
 //!
 //! If anything fails the kernel keeps what it had, and what it had never blocks loopback or root.
 
+use crate::bpf;
 use crate::exec;
 use crate::policy::{Mode, Policy};
-use crate::rules::{self, Current, Family, Logs};
+use crate::rules::{self, Current, Family, Logs, Lookup};
 use crate::sockets::{self, Addresses};
 use crate::sys;
 use alloc::format;
@@ -42,6 +43,8 @@ pub struct Status {
     pub mode: Mode,
     pub rules: usize,
     pub logs: bool,
+    /// It stops addresses of the lists.
+    pub blocklist: bool,
 }
 
 pub struct Applied {
@@ -52,7 +55,21 @@ pub struct Applied {
     pub ipv6: bool,
     /// Those with their blocked addresses in the kernel.
     blocklists: Vec<Family>,
+    /// What looks at them, if it is iptables.
+    lookup: Option<Lookup>,
     pub warnings: Vec<String>,
+}
+
+impl Applied {
+    /// What stops the blocked addresses, or "none".
+    pub fn blocklist_engine(&self) -> &'static str {
+        match (self.blocklists.is_empty(), self.backend, self.lookup) {
+            (false, Backend::Nft, _) => "nft",
+            (false, _, Some(Lookup::Ipset)) => "ipset",
+            (false, _, Some(Lookup::Bpf)) => "bpf",
+            _ => "none",
+        }
+    }
 }
 
 fn has_ipv6() -> bool {
@@ -77,15 +94,15 @@ fn restore(family: Family, script: &str) -> Result<(), String> {
 }
 
 /// Returns how many rules there are, and whether they write down what they block. With `blocklist`,
-/// they also look at the set of blocked addresses.
-fn install(policy: &Policy, family: Family, blocklist: bool) -> Result<(usize, bool), String> {
+/// they also ask there about the blocked addresses.
+fn install(policy: &Policy, family: Family, blocklist: Option<Lookup>) -> Result<(usize, bool), String> {
     install_with(policy, family, blocklist, || read(family), |script| restore(family, script))
 }
 
 fn install_with(
     policy: &Policy,
     family: Family,
-    blocklist: bool,
+    blocklist: Option<Lookup>,
     mut read: impl FnMut() -> Result<Current, String>,
     mut restore: impl FnMut(&str) -> Result<(), String>,
 ) -> Result<(usize, bool), String> {
@@ -108,13 +125,25 @@ fn with_blocklist(policy: &Policy) -> Vec<Family> {
     FAMILIES.into_iter().filter(|family| !rules::nets(policy, *family).is_empty()).collect()
 }
 
-/// Puts the blocked addresses in the sets of ipset, where the rules look for them.
-fn load_sets(policy: &Policy, families: &[Family]) -> Result<(), String> {
-    let program = exec::find("ipset").ok_or("there is no ipset")?;
-    for family in families {
-        exec::run(&program, &["restore", "-exist"], &rules::ipset_script(policy, *family))?;
+/// Puts the blocked addresses where the rules will ask for them. Returns a warning if not all of
+/// them could be.
+fn prepare(policy: &Policy, family: Family, lookup: Lookup) -> Result<Option<String>, String> {
+    match lookup {
+        Lookup::Ipset => {
+            let program = exec::find("ipset").ok_or("there is no ipset")?;
+            exec::run(&program, &["restore", "-exist"], &rules::ipset_script(policy, family))?;
+            Ok(None)
+        }
+        Lookup::Bpf => match bpf::load(rules::nets(policy, family), family)? {
+            0 => Ok(None),
+            n => Ok(Some(format!("blocked_cidrs_file: {n} were not blocked: they are smaller than a /64"))),
+        },
     }
-    Ok(())
+}
+
+/// Takes out the programs of eBPF, except those of `used`.
+fn remove_programs(used: &[Family]) {
+    FAMILIES.into_iter().filter(|family| !used.contains(family)).for_each(bpf::remove);
 }
 
 /// Takes out our sets, except those of `used`. The kernel keeps the ones that some rule looks at.
@@ -207,6 +236,7 @@ fn nft_install(policy: &Policy, mut run: impl FnMut(&str) -> Result<(), String>)
                 logs: rules::nft_has_log(&script),
                 ipv6: has_ipv6(),
                 blocklists: if blocklist { blocklists } else { Vec::new() },
+                lookup: None,
                 warnings,
             });
         }
@@ -219,31 +249,39 @@ fn apply_nft(policy: &Policy) -> Result<Applied, String> {
     // The new rules are already there, so there was no gap.
     applied.warnings.extend(FAMILIES.iter().filter_map(|f| remove(*f).err()));
     applied.warnings.extend(remove_sets(&[]).err());
+    remove_programs(&[]);
     Ok(applied)
 }
 
 fn apply_iptables(policy: &Policy) -> Result<Applied, String> {
     let mut warnings = Vec::new();
-    let mut blocklists = with_blocklist(policy);
-    if !blocklists.is_empty() {
-        if let Err(e) = load_sets(policy, &blocklists) {
-            warnings.push(format!("{NO_BLOCKLIST}: {e}"));
-            blocklists.clear();
-        }
-    }
-    // The set may be there and what looks at it (xt_set) not. The apps are blocked anyway.
+    let mut blocklists: Vec<Family> = Vec::new();
+    // The phones with ipset are few. What works for a family is the first that is tried for the other.
+    let mut lookup = None;
     let mut install = |family: Family, warnings: &mut Vec<String>| {
-        if blocklists.contains(&family) {
-            let failure = match install(policy, family, true) {
-                Err(failure) => failure,
-                done => return done,
-            };
-            blocklists.retain(|f| *f != family);
-            let done = install(policy, family, false)?;
-            warnings.push(format!("{NO_BLOCKLIST}: {failure}"));
-            return Ok(done);
+        if rules::nets(policy, family).is_empty() {
+            return install(policy, family, None);
         }
-        install(policy, family, false)
+        let mut failures: Vec<String> = Vec::new();
+        for way in [Lookup::Ipset, Lookup::Bpf] {
+            if lookup.is_some_and(|used| used != way) {
+                continue;
+            }
+            // The addresses may be there and what looks at them (xt_set, xt_bpf) not.
+            match prepare(policy, family, way).and_then(|warning| Ok((warning, install(policy, family, Some(way))?))) {
+                Ok((warning, done)) => {
+                    warnings.extend(warning);
+                    lookup = Some(way);
+                    blocklists.push(family);
+                    return Ok(done);
+                }
+                Err(e) => failures.push(e),
+            }
+        }
+        // The apps are blocked anyway.
+        let done = install(policy, family, None)?;
+        warnings.push(format!("{NO_BLOCKLIST}: {}", failures.join("; ")));
+        Ok(done)
     };
     let (mut rules, logs) = install(Family::V4, &mut warnings)?;
     let ipv6 = match install(Family::V6, &mut warnings) {
@@ -258,8 +296,10 @@ fn apply_iptables(policy: &Policy) -> Result<Applied, String> {
         }
     };
     warnings.extend(nft_remove().err());
-    warnings.extend(remove_sets(&blocklists).err());
-    Ok(Applied { backend: Backend::Iptables, rules, logs, ipv6, blocklists, warnings })
+    let used_by = |way| if lookup == Some(way) { &blocklists[..] } else { &[] };
+    warnings.extend(remove_sets(used_by(Lookup::Ipset)).err());
+    remove_programs(used_by(Lookup::Bpf));
+    Ok(Applied { backend: Backend::Iptables, rules, logs, ipv6, blocklists, lookup, warnings })
 }
 
 /// iptables goes first unless nft was asked for; whichever fails, the other one is tried.
@@ -308,6 +348,7 @@ fn cut(policy: &Policy, blocklists: &[Family]) -> Result<(), String> {
 pub fn clear() -> Result<(), String> {
     // The sets at the end: they cannot go while a rule looks at them.
     let results = [remove(Family::V4), remove(Family::V6), nft_remove(), remove_sets(&[])];
+    remove_programs(&[]);
     let failures: Vec<String> = results.into_iter().filter_map(Result::err).collect();
     if failures.is_empty() {
         Ok(())
@@ -321,19 +362,22 @@ pub fn status() -> Result<Status, String> {
     if let Some(list) = nft_list() {
         let (rules, allowlist) = rules::read_nft(&list);
         let logs = rules::nft_has_log(&list);
-        return Ok(Status { active: true, backend: Some(Backend::Nft), mode: mode(allowlist), rules, logs });
+        let blocklist = rules::nft_has_blocklist(&list);
+        return Ok(Status { active: true, backend: Some(Backend::Nft), mode: mode(allowlist), rules, logs, blocklist });
     }
     if exec::find(Family::V4.save()).is_none() {
         let backend = nft().map(|_| Backend::Nft);
-        return Ok(Status { active: false, backend, mode: Mode::Denylist, rules: 0, logs: false });
+        return Ok(Status { active: false, backend, mode: Mode::Denylist, rules: 0, logs: false, blocklist: false });
     }
     let v4 = read(Family::V4)?;
     let mut rules = v4.rules;
+    let mut blocklist = v4.blocklist;
     if let Ok(v6) = read(Family::V6) {
         rules += v6.rules;
+        blocklist |= v6.blocklist;
     }
     let (active, mode) = (v4.active(), mode(v4.allowlist));
-    Ok(Status { active, backend: Some(Backend::Iptables), mode, rules, logs: v4.logs })
+    Ok(Status { active, backend: Some(Backend::Iptables), mode, rules, logs: v4.logs, blocklist })
 }
 
 #[cfg(test)]
@@ -355,7 +399,7 @@ mod tests {
             let result = install_with(
                 &policy(BLOCK),
                 family,
-                false,
+                None,
                 || Ok(Current::default()),
                 |script| {
                     last = script.into();
@@ -379,7 +423,7 @@ mod tests {
                 tries += 1;
                 if tries > failures { Ok(()) } else { Err(String::from("the table changed")) }
             };
-            install_with(&policy(BLOCK), Family::V4, false, || Ok(Current::default()), restore)
+            install_with(&policy(BLOCK), Family::V4, None, || Ok(Current::default()), restore)
         };
         assert_eq!(after(0), Ok((2, true)));
         // Somebody else changed the table once: that is not a kernel without the log.
@@ -402,7 +446,7 @@ mod tests {
             let result = install_with(
                 &policy(CONNECTIONS),
                 Family::V4,
-                false,
+                None,
                 || Ok(Current::default()),
                 |script| {
                     last = script.into();
@@ -480,23 +524,26 @@ mod tests {
                 let applied = apply(&with_addresses(text), backend).unwrap();
                 let now = status().unwrap();
                 assert_eq!((applied.backend, now.backend, now.rules), (backend, Some(backend), applied.rules));
-                if backend == Backend::Nft || has_ipset {
-                    assert!(applied.warnings.is_empty(), "{:?}", applied.warnings);
-                    assert_eq!(applied.blocklists, FAMILIES);
-                } else {
-                    assert_eq!(applied.warnings, [format!("{NO_BLOCKLIST}: there is no ipset")]);
-                }
-                assert!(now.active && now.logs && applied.logs);
+                assert!(applied.warnings.is_empty(), "{:?}", applied.warnings);
+                assert_eq!(applied.blocklists, FAMILIES);
+                let engine = match backend {
+                    Backend::Nft => "nft",
+                    Backend::Iptables if has_ipset => "ipset",
+                    Backend::Iptables => "bpf",
+                };
+                assert_eq!(applied.blocklist_engine(), engine);
+                assert_eq!(FAMILIES.map(|f| sys::exists(f.pinned())), [engine == "bpf"; 2]);
+                assert!(now.active && now.logs && applied.logs && now.blocklist);
                 let written = match backend {
                     Backend::Nft => nft_list().unwrap(),
                     Backend::Iptables => exec::run(&exec::find("iptables-save").unwrap(), &["-t", "filter"], "").unwrap(),
                 };
                 assert!(written.contains("OMFW_CON "), "{written}");
-                assert_eq!(written.contains("om_fw_blk4"), backend == Backend::Nft || has_ipset, "{written}");
+                assert!(written.contains("om_fw_blk4"), "{written}");
             }
         }
         clear().unwrap();
-        assert!(!status().unwrap().active);
+        assert!(!status().unwrap().active && !sys::exists(Family::V4.pinned()));
         if let Some(ipset) = exec::find("ipset") {
             assert_eq!(exec::run(&ipset, &["list", "-n"], "").unwrap().trim(), "");
         }
@@ -546,7 +593,7 @@ mod tests {
         restore(Family::V4, "*filter\n-A OUTPUT -j OM_FW_OUT\n-I OUTPUT 1 -p icmp -j ACCEPT\nCOMMIT\n").unwrap();
         apply(&policy(r#"{"mode":"denylist"}"#), Backend::Iptables).unwrap();
         let now = read(Family::V4).unwrap();
-        let (script, _) = rules::apply_script(&policy(r#"{"mode":"denylist"}"#), Family::V4, &now, Logs::Blocked, false);
+        let (script, _) = rules::apply_script(&policy(r#"{"mode":"denylist"}"#), Family::V4, &now, Logs::Blocked, None);
         assert!(!script.contains("OUTPUT"), "the jump is once and first: {script}");
         restore(Family::V4, "*filter\n-A OUTPUT -j OM_FW_OUT\nCOMMIT\n").unwrap();
 

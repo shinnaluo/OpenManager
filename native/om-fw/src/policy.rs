@@ -117,6 +117,13 @@ impl Net {
         (1..=width(ip.is_ipv6())).contains(&prefix).then(|| Net::new(ip, prefix))
     }
 
+    /// Its first and last number. None for an IPv6 one that is smaller than a /64.
+    pub fn range(&self, v6: bool) -> Option<[u64; 2]> {
+        let shift = if v6 { 64 } else { 96 };
+        let last = self.first | !mask(self.prefix);
+        (!v6 || self.prefix <= 64).then_some([(self.first >> shift) as u64, (last >> shift) as u64])
+    }
+
     fn covers(&self, other: &Net) -> bool {
         self.v6 == other.v6 && self.prefix <= other.prefix && other.first & mask(self.prefix) == self.first
     }
@@ -180,7 +187,7 @@ impl Blocklist {
         self.v4.is_empty() && self.v6.is_empty()
     }
 
-    fn has(&self, ip: IpAddr) -> bool {
+    pub fn has(&self, ip: IpAddr) -> bool {
         let one = Net::one(ip.to_canonical());
         let nets = if one.v6 { &self.v6 } else { &self.v4 };
         // None is inside another, so only the last one that starts before can have it.
