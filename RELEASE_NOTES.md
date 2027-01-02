@@ -1,3 +1,21 @@
+# OpenManager v3.8.51: el firewall bloquea de verdad
+
+### 🛡️ Listas del firewall
+- **Las listas de direcciones IP ya bloquean.** Antes necesitaban un programa que Android no trae, y casi ningún teléfono bloqueaba nada. Ahora funcionan con root desde Android 9. Si tu teléfono no puede, la pantalla te lo dice.
+- **Las listas de dominios ya bloquean en Android 11 y anteriores.** Fallaban al activarlas.
+- **Gastan mucha menos CPU**: buscar un nombre con las listas puestas cuesta más o menos un tercio que antes.
+- **Puedes añadir tus propias listas** con su dirección, de dominios o de IP.
+- **Un interruptor por categoría**: anuncios y rastreadores, o malware. Recuerda las que tenías.
+- **Lista nueva, HaGeZi TIF Mini**: lo más peligroso de TIF en mucho menos espacio.
+
+### 🔒 DNS cifrado
+- **Elige el «DNS privado» de Android desde el firewall**: Cloudflare, Quad9, AdGuard, Mullvad o el tuyo. Así el router no ve qué nombres buscas.
+- **Antes de cambiarlo comprueba que el servidor responde**, para no dejarte sin internet.
+- Lo hace el propio Android (9 o posterior), así que OM no se queda en marcha. Con root o Shizuku se cambia desde la app; sin ellos, te dice qué escribir en los ajustes.
+
+### 📦 Descargas
+- Vuelve a haber un solo APK, el de siempre.
+
 # OpenManager v3.8.50: para PC y teléfonos antiguos
 
 ### 📱 Tres APK más, solo en esta versión
