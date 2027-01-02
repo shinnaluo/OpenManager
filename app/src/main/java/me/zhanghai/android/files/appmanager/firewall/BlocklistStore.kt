@@ -17,7 +17,7 @@ import java.io.RandomAccessFile
 import java.nio.LongBuffer
 import java.nio.channels.FileChannel
 
-enum class BlocklistCategory { ADS_TRACKERS, MALWARE_C2 }
+enum class BlocklistCategory { ADS_TRACKERS, MALWARE_C2, CUSTOM }
 
 /** What is in a list: names of computers, or addresses and networks. */
 enum class BlocklistKind { DOMAIN, IP }
@@ -55,7 +55,7 @@ data class HostsSummary(val entries: Int, val isTruncated: Boolean)
  * The lists that were downloaded, in [folder]: for each one its text, and for those of names also an
  * index that is read from the disk and not kept in memory. Blocking. No Android here.
  */
-class BlocklistStore(private val folder: File, private val catalog: List<Blocklist> = BlocklistManager.CATALOG) {
+class BlocklistStore(private val folder: File, private val ours: List<Blocklist> = BlocklistManager.CATALOG) {
     /** The numbers of the names, in order: with 64 bits, no two of them are the same in practice. */
     private class DomainIndex(file: File) {
         private val hashes: LongBuffer = RandomAccessFile(file, "r").use {
@@ -84,6 +84,16 @@ class BlocklistStore(private val folder: File, private val catalog: List<Blockli
     private val cidrsFile = File(folder, CIDRS_FILE)
 
     private var enabled: Set<String> = emptySet()
+
+    /** The ones that the person added. */
+    private var custom: List<Blocklist> = emptyList()
+
+    /** What was chosen in a category when it was turned off as a whole. */
+    private val paused = HashMap<BlocklistCategory, Set<String>>()
+
+    private val catalog: List<Blocklist>
+        get() = ours + custom
+
     private val metas = HashMap<String, BlocklistMeta>()
 
     // Only of those that were asked for.
@@ -99,6 +109,18 @@ class BlocklistStore(private val folder: File, private val catalog: List<Blockli
     private fun load(json: JSONObject) {
         val ids = json.optJSONArray("enabled") ?: JSONArray()
         enabled = (0 until ids.length()).mapTo(LinkedHashSet()) { ids.optString(it) }
+        val added = json.optJSONArray("custom") ?: JSONArray()
+        custom = (0 until added.length()).mapNotNull { added.optJSONObject(it) }.mapNotNull { item ->
+            val id = item.optString("id").takeIf { it.startsWith(CUSTOM) && it.drop(CUSTOM.length).all(Char::isLetterOrDigit) }
+            val kind = BlocklistKind.entries.firstOrNull { it.name == item.optString("kind") }
+            if (id == null || kind == null) null
+            else Blocklist(id, item.optString("name"), item.optString("url"), BlocklistCategory.CUSTOM, kind)
+        }
+        val off = json.optJSONObject("paused")
+        for (category in BlocklistCategory.entries) {
+            val all = off?.optJSONArray(category.name) ?: continue
+            paused[category] = (0 until all.length()).mapTo(LinkedHashSet()) { all.optString(it) }
+        }
         val lists = json.optJSONObject("lists") ?: return
         for (list in catalog) {
             val item = lists.optJSONObject(list.id) ?: continue
@@ -118,7 +140,13 @@ class BlocklistStore(private val folder: File, private val catalog: List<Blockli
                     .put("subdomains", meta.hasSubdomains)
             )
         }
-        val json = JSONObject().put("version", 1).put("enabled", JSONArray(enabled.toList())).put("lists", lists)
+        val added = JSONArray()
+        for (list in custom) {
+            added.put(JSONObject().put("id", list.id).put("name", list.name).put("url", list.url).put("kind", list.kind.name))
+        }
+        val off = JSONObject()
+        for ((category, all) in paused) off.put(category.name, JSONArray(all.toList()))
+        val json = JSONObject().put("version", 1).put("custom", added).put("paused", off).put("enabled", JSONArray(enabled.toList())).put("lists", lists)
         write(stateFile) { it.write(json.toString()) }
     }
 
@@ -158,6 +186,55 @@ class BlocklistStore(private val folder: File, private val catalog: List<Blockli
         enabled = if (isEnabled) enabled + id else enabled - id
         if (!isEnabled) forget(id)
         saveState()
+        if (list.kind == BlocklistKind.IP) compileCidrs()
+    }
+
+    /**
+     * Turns a whole category off, and on again with the lists that it had. If it never had any, with
+     * [first]. Returns the lists that are chosen now.
+     */
+    @Synchronized
+    @Throws(IOException::class)
+    fun setCategoryEnabled(category: BlocklistCategory, isEnabled: Boolean, first: Set<String>): List<Blocklist> {
+        val all = catalog.filter { it.category == category }
+        val chosen = all.filter { it.id in enabled }.mapTo(LinkedHashSet()) { it.id }
+        if (isEnabled == chosen.isNotEmpty()) return all.filter { it.id in chosen }
+        val now = if (isEnabled) {
+            val before = paused.remove(category).orEmpty()
+            all.filter { it.id in before }.ifEmpty { all.filter { it.id in first } }.ifEmpty { all }
+        } else {
+            paused[category] = chosen
+            emptyList()
+        }
+        enabled = enabled - chosen + now.map { it.id }
+        chosen.forEach { forget(it) }
+        saveState()
+        if (all.any { it.kind == BlocklistKind.IP }) compileCidrs()
+        return now
+    }
+
+    /** Null: it is there already. */
+    @Synchronized
+    @Throws(IOException::class)
+    fun addCustom(name: String, url: String, kind: BlocklistKind): Blocklist? {
+        if (catalog.any { it.url == url }) return null
+        val list = Blocklist(CUSTOM + java.lang.Long.toHexString(hash(url)), name, url, BlocklistCategory.CUSTOM, kind)
+        custom = custom + list
+        saveState()
+        return list
+    }
+
+    @Synchronized
+    @Throws(IOException::class)
+    fun removeCustom(id: String) {
+        val list = custom.firstOrNull { it.id == id } ?: return
+        metas.remove(id)
+        forget(id)
+        enabled = enabled - id
+        custom = custom - list
+        saveState()
+        textFile(id).delete()
+        indexFile(id).delete()
         if (list.kind == BlocklistKind.IP) compileCidrs()
     }
 
@@ -345,6 +422,7 @@ class BlocklistStore(private val folder: File, private val catalog: List<Blockli
 
     companion object {
         const val STATE_FILE = "lists.json"
+        const val CUSTOM = "custom"
         const val CIDRS_FILE = "active_cidrs.txt"
         const val MAX_ENTRIES = 2_000_000
 

@@ -121,7 +121,7 @@ class BlocklistManagerTest {
         assertTrue(lists.all { it.url.startsWith("https://") })
         assertEquals(listOf("bitwire_outbound", "firehol_l1"), lists.filter { it.kind == BlocklistKind.IP }.map { it.id })
         assertEquals(
-            listOf("hagezi_tif", "bitwire_outbound", "firehol_l1"),
+            listOf("hagezi_tif", "hagezi_tif_medium", "bitwire_outbound", "firehol_l1"),
             lists.filter { it.category == BlocklistCategory.MALWARE_C2 }.map { it.id }
         )
     }
@@ -230,4 +230,50 @@ class BlocklistManagerTest {
     }
 
     // endregion
+
+    @Test
+    fun aCategoryComesBackWithWhatItHad() {
+        val store = store()
+        val first = setOf("hagezi_multi", "hagezi_tif_medium", "firehol_l1")
+        assertEquals(listOf("hagezi_multi"), store.setCategoryEnabled(BlocklistCategory.ADS_TRACKERS, true, first).map { it.id })
+        store.add("oisd_big", "||ads.example.com^")
+        store.setEnabled("hagezi_multi", false)
+        store.add("firehol_l1", "203.0.113.0/24")
+        assertEquals(emptyList<Blocklist>(), store.setCategoryEnabled(BlocklistCategory.ADS_TRACKERS, false, first))
+        assertEquals(emptyList<String>(), store.matchDomain("ads.example.com"))
+        // The other category goes on, and this one is remembered after closing the app.
+        assertEquals(1, store.matchIp("203.0.113.9").size)
+        val again = store()
+        assertEquals(listOf("oisd_big"), again.setCategoryEnabled(BlocklistCategory.ADS_TRACKERS, true, first).map { it.id })
+        assertEquals(listOf("OISD Big"), again.matchDomain("ads.example.com"))
+        again.setCategoryEnabled(BlocklistCategory.MALWARE_C2, false, first)
+        assertNull(again.activeCidrsFile())
+    }
+
+    @Test
+    fun theListsOfThePersonWorkAsTheOthers() {
+        val store = store()
+        val names = store.addCustom("Mine", "https://example.com/a.txt", BlocklistKind.DOMAIN)!!
+        val networks = store.addCustom("Networks", "https://example.com/b.txt", BlocklistKind.IP)!!
+        assertNull(store.addCustom("Again", "https://example.com/a.txt", BlocklistKind.DOMAIN))
+        store.add(names.id, "0.0.0.0 ads.example.com")
+        store.add(networks.id, "203.0.113.0/24")
+        val again = store()
+        assertEquals(listOf("Mine"), again.matchDomain("ads.example.com"))
+        assertEquals(listOf("Networks"), again.matchIp("203.0.113.9"))
+        again.removeCustom(names.id)
+        again.removeCustom(networks.id)
+        assertNull(again.activeCidrsFile())
+        assertEquals(BlocklistManager.CATALOG, store().statuses().map { it.list })
+        assertEquals(listOf(BlocklistStore.STATE_FILE), folder.root.list()!!.toList())
+    }
+
+    @Test
+    fun onlyEncryptedAddressesAreLists() {
+        assertEquals("https://example.com/a.txt", BlocklistManager.listUrl(" example.com/a.txt "))
+        assertEquals("https://example.com/a.txt", BlocklistManager.listUrl("https://example.com/a.txt"))
+        for (text in listOf("", "http://example.com/a", "file:///etc/hosts", "https://", "localhost/a", "https://a b.com")) {
+            assertNull(text, BlocklistManager.listUrl(text))
+        }
+    }
 }

@@ -48,6 +48,11 @@ object BlocklistManager {
             BlocklistCategory.MALWARE_C2, BlocklistKind.DOMAIN
         ),
         Blocklist(
+            "hagezi_tif_medium", "HaGeZi TIF Medium",
+            "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/adblock/tif.medium.txt",
+            BlocklistCategory.MALWARE_C2, BlocklistKind.DOMAIN
+        ),
+        Blocklist(
             "bitwire_outbound", "Bitwire Outbound IP Blocklist",
             "https://raw.githubusercontent.com/bitwire-it/ipblocklist/main/outbound.txt",
             BlocklistCategory.MALWARE_C2, BlocklistKind.IP
@@ -58,6 +63,9 @@ object BlocklistManager {
             BlocklistCategory.MALWARE_C2, BlocklistKind.IP
         )
     )
+
+    /** The ones to begin with when a whole category is turned on: they stop a lot and take little. */
+    private val FIRST = setOf("hagezi_multi", "hagezi_tif_medium", "firehol_l1")
 
     @Volatile
     private var instance: BlocklistStore? = null
@@ -77,6 +85,27 @@ object BlocklistManager {
     @Throws(IOException::class)
     fun delete(context: Context, id: String) = store(context).delete(id)
 
+    /** Returns the lists of it that are chosen now. */
+    @Throws(IOException::class)
+    fun setCategoryEnabled(context: Context, category: BlocklistCategory, isEnabled: Boolean): List<Blocklist> =
+        store(context).setCategoryEnabled(category, isEnabled, FIRST)
+
+    /** Null: it is there already. */
+    @Throws(IOException::class)
+    fun addCustom(context: Context, name: String, url: String, kind: BlocklistKind): Blocklist? =
+        store(context).addCustom(name, url, kind)
+
+    @Throws(IOException::class)
+    fun removeCustom(context: Context, id: String) = store(context).removeCustom(id)
+
+    /** [text] as the address of a list, or null: only encrypted ones, so that nobody changes them on their way. */
+    fun listUrl(text: String): String? {
+        val typed = text.trim()
+        val url = runCatching { java.net.URI(if ("://" in typed) typed else "https://$typed") }.getOrNull() ?: return null
+        if (!url.scheme.equals("https", ignoreCase = true) || url.host.isNullOrEmpty() || '.' !in url.host) return null
+        return url.toASCIIString()
+    }
+
     fun matchDomain(context: Context, host: String): List<String> = store(context).matchDomain(host)
 
     fun matchIp(context: Context, ip: String): List<String> = store(context).matchIp(ip)
@@ -91,7 +120,7 @@ object BlocklistManager {
     @Throws(IOException::class)
     suspend fun download(context: Context, id: String, onProgress: (Long) -> Unit = {}): BlocklistMeta =
         withContext(Dispatchers.IO) {
-            val list = requireNotNull(CATALOG.firstOrNull { it.id == id }) { "There is no list $id" }
+            val list = requireNotNull(statuses(context).firstOrNull { it.list.id == id }?.list) { "There is no list $id" }
             if (NetworkIntelClient.isOfflineMode(context)) throw OfflineModeException()
             val job = currentCoroutineContext()
             NetworkHttp.get(

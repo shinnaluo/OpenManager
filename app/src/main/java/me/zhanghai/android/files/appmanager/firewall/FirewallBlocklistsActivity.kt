@@ -6,22 +6,29 @@
 package me.zhanghai.android.files.appmanager.firewall
 
 import android.app.Application
+import android.content.Intent
 import android.content.res.ColorStateList
+import android.net.Uri
 import android.os.Bundle
 import android.os.SystemClock
+import android.provider.Settings
 import android.text.InputType
 import android.text.format.DateUtils
 import android.util.Log
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.LinearLayout
 import android.widget.Toast
 import androidx.activity.viewModels
+import androidx.appcompat.app.AlertDialog
 import androidx.core.view.isInvisible
 import androidx.core.view.isVisible
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.viewModelScope
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import java.text.NumberFormat
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
@@ -40,7 +47,6 @@ import me.zhanghai.android.files.file.formatBinaryFileSize
 import me.zhanghai.android.files.theme.custom.OpenManagerPalette
 import me.zhanghai.android.files.ui.applyEdgeToEdgeInsets
 import me.zhanghai.android.files.ui.bindToLifecycle
-import java.text.NumberFormat
 
 /** The downloads of [FirewallBlocklistsActivity], that go on when the phone is turned around. */
 internal class BlocklistDownloads(application: Application) : AndroidViewModel(application) {
@@ -116,7 +122,24 @@ class FirewallBlocklistsActivity : AppActivity() {
         binding.scrollView.applyEdgeToEdgeInsets(applyBottom = true, applyHorizontal = true)
         applyPalette()
 
+        for ((row, category) in listOf(
+            binding.rowAllAds to BlocklistCategory.ADS_TRACKERS, binding.rowAllMalware to BlocklistCategory.MALWARE_C2
+        )) {
+            setUpSwitch(row, R.string.om_bl_category) { setCategoryEnabled(category, it) }
+            row.switchValue.contentDescription = getString(
+                if (category == BlocklistCategory.ADS_TRACKERS) R.string.om_bl_ads else R.string.om_bl_malware
+            )
+            row.tvSummary.setText(R.string.om_bl_category_summary)
+        }
         BlocklistManager.CATALOG.forEach { addRow(it) }
+        setUpSwitch(binding.rowAdd, R.string.om_bl_add) {}
+        binding.rowAdd.switchValue.isVisible = false
+        binding.rowAdd.tvSummary.setText(R.string.om_bl_add_summary)
+        binding.rowAdd.root.setOnClickListener { askList() }
+        setUpSwitch(binding.rowDns, R.string.om_dns_row) {}
+        binding.rowDns.switchValue.isVisible = false
+        binding.rowDns.root.setOnClickListener { askDns() }
+        showDns()
         binding.btnUpdateAll.setOnClickListener { updateAll() }
         setUpSwitch(binding.rowHosts, R.string.om_bl_hosts_title) { setHosts(it) }
         setUpSwitch(binding.rowOffline, R.string.om_net_offline) {
@@ -146,6 +169,7 @@ class FirewallBlocklistsActivity : AppActivity() {
         super.onResume()
         // Another screen may have changed it.
         showPrivacy()
+        showDns()
     }
 
     private fun applyPalette() {
@@ -153,9 +177,13 @@ class FirewallBlocklistsActivity : AppActivity() {
         binding.headerDivider.setBackgroundColor(palette.dividerLineColor)
         binding.pbDownloading.setIndicatorColor(palette.accentColor)
         binding.pbDownloading.trackColor = palette.dividerLineColor
-        for (title in listOf(binding.tvAds, binding.tvMalware, binding.tvHosts, binding.tvPrivacy)) title.setTextColor(palette.accentColor)
+        for (title in listOf(
+            binding.tvAds, binding.tvMalware, binding.tvCustom, binding.tvHosts, binding.tvDns, binding.tvPrivacy
+        )) title.setTextColor(palette.accentColor)
         binding.tvIpHint.setTextColor(palette.textSecondary)
-        for (card in listOf(binding.cardAds, binding.cardMalware, binding.cardHosts, binding.cardPrivacy)) {
+        for (card in listOf(
+            binding.cardAds, binding.cardMalware, binding.cardCustom, binding.cardHosts, binding.cardDns, binding.cardPrivacy
+        )) {
             card.background =
                 FirewallUi.box(this, palette, palette.cardBg, palette.dividerLineColor, FirewallUi.dp(this, 1).coerceAtLeast(1))
             card.clipToOutline = true
@@ -178,8 +206,14 @@ class FirewallBlocklistsActivity : AppActivity() {
     // region The lists
 
     private fun addRow(list: Blocklist) {
-        val card = if (list.category == BlocklistCategory.ADS_TRACKERS) binding.cardAds else binding.cardMalware
-        val row = ItemBlocklistBinding.inflate(layoutInflater, card, true)
+        val card = when (list.category) {
+            BlocklistCategory.ADS_TRACKERS -> binding.cardAds
+            BlocklistCategory.MALWARE_C2 -> binding.cardMalware
+            BlocklistCategory.CUSTOM -> binding.cardCustom
+        }
+        val row = ItemBlocklistBinding.inflate(layoutInflater, card, false)
+        // The one to add more is always the last.
+        card.addView(row.root, if (list.category == BlocklistCategory.CUSTOM) card.childCount - 1 else card.childCount)
         rows[list.id] = row
         row.tvName.text = list.name
         row.tvName.setTextColor(palette.textPrimary)
@@ -198,10 +232,19 @@ class FirewallBlocklistsActivity : AppActivity() {
         row.root.setOnClickListener { row.switchEnabled.performClick() }
         row.btnDownload.imageTintList = ColorStateList.valueOf(palette.iconTint)
         row.btnDownload.setOnClickListener { download(listOf(list)) }
+        if (list.category == BlocklistCategory.CUSTOM) {
+            row.tvDescription.isVisible = true
+            row.tvDescription.text = list.url
+            row.root.setOnLongClickListener {
+                askRemove(list)
+                true
+            }
+        }
     }
 
     private suspend fun load() {
         statuses = withContext(Dispatchers.IO) { BlocklistManager.statuses(applicationContext) }
+        for (status in statuses) if (status.list.id !in rows) addRow(status.list)
         showLists()
     }
 
@@ -210,6 +253,8 @@ class FirewallBlocklistsActivity : AppActivity() {
         val isOffline = NetworkIntelClient.isOfflineMode(this)
         binding.pbDownloading.isInvisible = progress.isEmpty()
         binding.btnUpdateAll.alpha = if (isOffline) DISABLED_ALPHA else 1f
+        binding.rowAllAds.switchValue.isChecked = hasEnabled(BlocklistCategory.ADS_TRACKERS)
+        binding.rowAllMalware.switchValue.isChecked = hasEnabled(BlocklistCategory.MALWARE_C2)
         for (status in statuses) {
             val row = rows[status.list.id] ?: continue
             val bytes = progress[status.list.id]
@@ -254,6 +299,105 @@ class FirewallBlocklistsActivity : AppActivity() {
                 download(listOf(list))
             }
         }
+    }
+
+    private fun hasEnabled(category: BlocklistCategory) = statuses.any { it.list.category == category && it.isEnabled }
+
+    private fun setCategoryEnabled(category: BlocklistCategory, isEnabled: Boolean) {
+        lifecycleScope.launch {
+            val before = statuses.filter { it.isActive }.map { it.list }
+            val result = withContext(Dispatchers.IO) {
+                runCatching { BlocklistManager.setCategoryEnabled(applicationContext, category, isEnabled) }
+            }
+            load()
+            val now = result.getOrElse {
+                toast(getString(R.string.om_fw_save_failed))
+                return@launch
+            }
+            changedKinds += (before.filter { it.category == category } + now).map { it.kind }
+            useChanged()
+            val missing = statuses.filter { !it.isDownloaded && it.list in now }.map { it.list }
+            if (missing.isNotEmpty()) download(missing)
+        }
+    }
+
+    private fun askList() {
+        val side = FirewallUi.dp(this, 20)
+        fun field(hint: Int, type: Int) = EditText(this).apply {
+            setHint(hint)
+            inputType = InputType.TYPE_CLASS_TEXT or type
+            setSingleLine(true)
+            setTextColor(palette.textPrimary)
+            setHintTextColor(palette.textSecondary)
+        }
+        val url = field(R.string.om_bl_add_url, InputType.TYPE_TEXT_VARIATION_URI)
+        val name = field(R.string.om_bl_add_name, InputType.TYPE_TEXT_FLAG_CAP_SENTENCES)
+        val isIp = CheckBox(this).apply {
+            setText(R.string.om_bl_add_ip)
+            setTextColor(palette.textPrimary)
+        }
+        val body = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(side, FirewallUi.dp(context, 8), side, 0)
+            for (view in listOf(url, name, isIp)) addView(view)
+        }
+        val dialog = MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.om_bl_add)
+            .setView(body)
+            .setPositiveButton(android.R.string.ok, null)
+            .setNegativeButton(android.R.string.cancel, null)
+            .create().bindToLifecycle(this)
+        dialog.setCanceledOnTouchOutside(false)
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val address = BlocklistManager.listUrl(url.text.toString())
+                if (address == null) {
+                    url.error = getString(R.string.om_bl_add_invalid)
+                    return@setOnClickListener
+                }
+                val title = name.text.toString().trim().ifEmpty { Uri.parse(address).host ?: address }
+                dialog.dismiss()
+                addList(title, address, if (isIp.isChecked) BlocklistKind.IP else BlocklistKind.DOMAIN)
+            }
+        }
+        dialog.show()
+    }
+
+    private fun addList(name: String, url: String, kind: BlocklistKind) {
+        lifecycleScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching { BlocklistManager.addCustom(applicationContext, name, url, kind) }
+            }
+            load()
+            val list = result.getOrNull()
+            when {
+                result.isFailure -> toast(getString(R.string.om_fw_save_failed))
+                list == null -> toast(getString(R.string.om_bl_add_repeated))
+                // Chosen, and downloaded because of that.
+                else -> setEnabled(list, true)
+            }
+        }
+    }
+
+    private fun askRemove(list: Blocklist) {
+        MaterialAlertDialogBuilder(this)
+            .setTitle(list.name)
+            .setMessage(R.string.om_bl_remove)
+            .setPositiveButton(R.string.remove) { _, _ ->
+                lifecycleScope.launch {
+                    if (list.id in downloads.progress.value) return@launch
+                    val wasActive = statuses.any { it.list.id == list.id && it.isActive }
+                    withContext(Dispatchers.IO) { runCatching { BlocklistManager.removeCustom(applicationContext, list.id) } }
+                    load()
+                    if (statuses.none { it.list.id == list.id }) rows.remove(list.id)?.let { binding.cardCustom.removeView(it.root) }
+                    if (wasActive) {
+                        changedKinds += list.kind
+                        useChanged()
+                    }
+                }
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .create().bindToLifecycle(this).show()
     }
 
     private suspend fun onFinished(one: BlocklistDownloads.Finished) {
@@ -322,6 +466,118 @@ class FirewallBlocklistsActivity : AppActivity() {
 
     // endregion
 
+    // region DNS
+
+    private fun showDns() {
+        binding.rowDns.tvSummary.text = if (PrivateDns.isSupported) {
+            val state = PrivateDns.state(this)
+            val now = when (state.mode) {
+                PrivateDns.Mode.OFF -> getString(R.string.om_dns_off)
+                PrivateDns.Mode.AUTOMATIC -> getString(R.string.om_dns_automatic)
+                PrivateDns.Mode.HOST -> PrivateDns.PROVIDERS.firstOrNull { it.host == state.host }?.name ?: state.host
+                null -> null
+            }
+            listOfNotNull(now, getString(R.string.om_dns_summary)).joinToString("\n")
+        } else {
+            getString(R.string.om_dns_old)
+        }
+        binding.rowDns.root.isEnabled = PrivateDns.isSupported
+        binding.rowDns.root.alpha = if (PrivateDns.isSupported) 1f else DISABLED_ALPHA
+    }
+
+    private fun askDns() {
+        lifecycleScope.launch {
+            val canChange = withContext(Dispatchers.IO) { PrivateDns.canChange(applicationContext) }
+            val state = PrivateDns.state(this@FirewallBlocklistsActivity)
+            val names = listOf(getString(R.string.om_dns_off), getString(R.string.om_dns_automatic)) +
+                PrivateDns.PROVIDERS.map { "${it.name} · ${it.host}" } + getString(R.string.om_dns_other)
+            val chosen = when (state.mode) {
+                PrivateDns.Mode.OFF -> 0
+                PrivateDns.Mode.AUTOMATIC -> 1
+                PrivateDns.Mode.HOST ->
+                    PrivateDns.PROVIDERS.indexOfFirst { it.host == state.host }.let { if (it < 0) names.lastIndex else it + 2 }
+                null -> -1
+            }
+            val builder = MaterialAlertDialogBuilder(this@FirewallBlocklistsActivity)
+                .setTitle(R.string.om_dns_row)
+                .setNegativeButton(android.R.string.cancel, null)
+            if (canChange) {
+                builder.setSingleChoiceItems(names.toTypedArray(), chosen) { dialog, which ->
+                    dialog.dismiss()
+                    when (which) {
+                        0 -> setDns(PrivateDns.Mode.OFF, null)
+                        1 -> setDns(PrivateDns.Mode.AUTOMATIC, null)
+                        names.lastIndex -> askDnsHost(state.host.orEmpty())
+                        else -> setDns(PrivateDns.Mode.HOST, PrivateDns.PROVIDERS[which - 2].host)
+                    }
+                }
+            } else {
+                // Android lets nobody else change it: the names are there to be copied by hand.
+                val hosts = PrivateDns.PROVIDERS.joinToString("\n") { "${it.name}: ${it.host}" }
+                builder.setMessage("${getString(R.string.om_dns_by_hand)}\n\n$hosts")
+                    .setPositiveButton(R.string.om_dns_open_settings) { _, _ ->
+                        runCatching { startActivity(Intent(Settings.ACTION_WIRELESS_SETTINGS)) }
+                    }
+            }
+            builder.create().bindToLifecycle(this@FirewallBlocklistsActivity).show()
+        }
+    }
+
+    private fun askDnsHost(now: String) {
+        val input = EditText(this).apply {
+            setText(now)
+            setHint(R.string.om_dns_host)
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+            setSingleLine(true)
+            setTextColor(palette.textPrimary)
+            setHintTextColor(palette.textSecondary)
+        }
+        val side = FirewallUi.dp(this, 20)
+        val body = FrameLayout(this).apply {
+            setPadding(side, FirewallUi.dp(context, 8), side, 0)
+            addView(input)
+        }
+        val dialog = MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.om_dns_other)
+            .setView(body)
+            .setPositiveButton(android.R.string.ok, null)
+            .setNegativeButton(android.R.string.cancel, null)
+            .create().bindToLifecycle(this)
+        dialog.setCanceledOnTouchOutside(false)
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val host = PrivateDns.host(input.text.toString())
+                if (host == null) {
+                    input.error = getString(R.string.om_dns_host)
+                } else {
+                    dialog.dismiss()
+                    setDns(PrivateDns.Mode.HOST, host)
+                }
+            }
+        }
+        dialog.show()
+    }
+
+    private fun setDns(mode: PrivateDns.Mode, host: String?) {
+        lifecycleScope.launch {
+            if (host != null) {
+                binding.rowDns.tvSummary.text = getString(R.string.om_dns_checking, host)
+                val error = withContext(Dispatchers.IO) { runCatching { PrivateDns.check(host) }.exceptionOrNull() }
+                if (error != null) {
+                    Log.w("OMFirewall", "$host is not used", error)
+                    showDns()
+                    toast(getString(R.string.om_dns_no_answer, host))
+                    return@launch
+                }
+            }
+            val error = withContext(Dispatchers.IO) { PrivateDns.set(applicationContext, mode, host) }
+            showDns()
+            toast(getString(if (error == null) R.string.om_dns_done else R.string.om_fw_save_failed))
+        }
+    }
+
+    // endregion
+
     // region Privacy
 
     private fun showPrivacy() {
@@ -368,6 +624,7 @@ class FirewallBlocklistsActivity : AppActivity() {
             "stevenblack" to R.string.om_bl_desc_stevenblack,
             "oisd_big" to R.string.om_bl_desc_oisd_big,
             "hagezi_tif" to R.string.om_bl_desc_hagezi_tif,
+            "hagezi_tif_medium" to R.string.om_bl_desc_hagezi_tif_medium,
             "bitwire_outbound" to R.string.om_bl_desc_bitwire,
             "firehol_l1" to R.string.om_bl_desc_firehol
         )
